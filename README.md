@@ -1,5 +1,9 @@
 # Photo rescue for a memorial slideshow
 
+> **Scope: a one-day proof of concept.** Built to solve one problem once,
+> for one person. Not production software, not actively maintained, and not
+> an example of systems design — it is a batch script with tests.
+
 Turns a folder of small, heavily-compressed photos — the kind that arrive as
 email attachments after being forwarded, screenshotted and re-shared a few
 times — into a uniform set of 1920×1080 slideshow frames.
@@ -166,9 +170,9 @@ tried:
 - **Layered background peeling** is what ships. It stalls on rows containing
   antialiased UI text, which is why slivers survive.
 
-Every threshold lives in a frozen, self-validating `DetectorConfig` dataclass
-rather than as literals in the code, and all ten are exposed as CLI flags —
-so tuning for a different phone or app does not mean editing source:
+The detector's ten thresholds live in a frozen, self-validating
+`DetectorConfig` dataclass and are all exposed as CLI flags, so tuning for a
+different phone or app does not mean editing source:
 
 ```sh
 ./.venv/bin/python detect_crops.py --band-fraction 0.85 --min-area 0.2
@@ -224,13 +228,23 @@ are now caught include:
 | EXIF orientation ignored | `test_rotates_a_sideways_photo` |
 | re-running discards hand-made crops | `test_hand_edited_crops_survive_a_rerun` |
 
-**What is not well covered**, so you do not have to find out by reading: the
-crop detector's internals. Its tests assert outcomes on synthetic images with
-several pixels of tolerance, which is loose enough that many internal changes
-still pass — off-by-ones in the band arithmetic, the corner-agreement guard,
-and the both-ends requirement are not individually pinned. That is the module
-the design treats as risky, and it is the weakest part of the suite. The
-mitigation is `crop_editor.py` and human review, not the tests.
+**What is not well covered**, so you do not have to find out by reading:
+
+- **The crop detector's internals.** Its tests assert outcomes on synthetic
+  images with several pixels of tolerance, loose enough that many internal
+  changes still pass — off-by-ones in the band arithmetic, the
+  corner-agreement guard, and the both-ends requirement are not individually
+  pinned. The mitigation is `crop_editor.py` and human review, not the tests.
+- **Three tuning constants in `upscale.py`**: `EDGE_SLACK_PX`,
+  `aspect_tolerance` and the JPEG `subsampling` setting. A reviewer loosened
+  the drift tolerance sevenfold and turned chroma subsampling back on, both
+  with a green suite. An earlier version of this section named only the
+  detector, which pointed at the wrong module — `upscale.py` decides whether
+  a frame is correct, so its unpinned parameters matter more.
+
+Also not covered, because it is genuinely hard to test: `verify_written`
+checks the *shape* of the photo region, not its placement or content. A frame
+pasted at the wrong offset would pass.
 
 ## Privacy
 

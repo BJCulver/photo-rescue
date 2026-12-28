@@ -385,7 +385,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # upscaled frames. For a tool whose premise is that the sources are the
     # only surviving copies, that is the one unrecoverable mistake it can
     # make, so it is refused outright rather than warned about.
-    if args.output.resolve() == args.input.resolve():
+    if photos.same_directory(args.output, args.input):
         sys.exit(
             f"refusing to write into the input directory ({args.input}): "
             "this would overwrite your originals. Choose a different -o."

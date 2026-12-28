@@ -77,10 +77,12 @@ The accepted answer is `crop_editor.py`, not a better heuristic. If you are
 tempted to tune thresholds, run the full test suite and check the negative
 tests first — they encode real false positives.
 
-Thresholds live in `DetectorConfig`, a frozen dataclass that validates its
-own ranges and is exposed field-by-field on the CLI. Add a new threshold
-there rather than as a module constant, and give it a docstring entry naming
-the failure it prevents.
+Detector thresholds live in `DetectorConfig`, a frozen dataclass that
+validates its own ranges and is exposed field-by-field on the CLI. Add a new
+one there rather than as a module constant, with a docstring entry naming the
+failure it prevents. Note that `_FLAT_DARK`, `_FLAT_LIGHT` and `_MIN_SPAN`
+are still module literals and should move there; `_FLAT_DARK` was shown to
+change real behaviour with the suite green.
 
 ## Layout
 

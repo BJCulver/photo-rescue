@@ -26,6 +26,7 @@ from PIL import Image, ImageFilter
 
 import crop_editor
 import detect_crops
+import extract_email
 import photos
 import setup_realesrgan
 import upscale
@@ -445,6 +446,36 @@ class TestNeverOverwritesTheOriginals:
                 "--engine", "pillow", "--review", str(tmp_path / "r.html"),
             ])
 
+    def test_refuses_a_case_differing_path_on_a_case_insensitive_fs(
+        self, tmp_path, photo
+    ):
+        # macOS ships case-insensitive APFS, so ORIGINALS and originals are
+        # one directory. resolve() == resolve() compares strings and misses
+        # it, which let -o ORIGINALS destroy every source photo.
+        originals = tmp_path / "originals"
+        originals.mkdir()
+        photo(400, 300).save(originals / "only_copy.jpg")
+        before = (originals / "only_copy.jpg").read_bytes()
+        shouty = tmp_path / "ORIGINALS"
+        if not shouty.exists():
+            pytest.skip("filesystem is case-sensitive; guard not exercised")
+        with pytest.raises(SystemExit, match="refusing to write"):
+            upscale.main([
+                "-i", str(originals), "-o", str(shouty),
+                "--engine", "pillow", "--review", str(tmp_path / "r.html"),
+            ])
+        assert (originals / "only_copy.jpg").read_bytes() == before
+
+    def test_same_directory_detects_case_and_symlinks(self, tmp_path):
+        import os
+        real = tmp_path / "originals"
+        real.mkdir()
+        link = tmp_path / "link"
+        os.symlink(real, link)
+        assert photos.same_directory(real, link)
+        assert photos.same_directory(real, tmp_path / "originals" / ".." / "originals")
+        assert not photos.same_directory(real, tmp_path)
+
     def test_a_different_directory_is_fine(self, tmp_path, photo):
         originals = tmp_path / "originals"
         originals.mkdir()
@@ -469,6 +500,80 @@ class TestUnreadableFileKeepsItsCrop:
             "--html", str(tmp_path / "c.html"),
         ])
         assert _json.loads(crops.read_text()).get("bad.jpg") == [10, 10, 100, 100]
+
+
+class TestCropCoordinateSpace:
+    """detect_crops measures, upscale.load crops -- in the same space."""
+
+    @pytest.mark.parametrize("orientation", [1, 2, 3, 4, 6, 8])
+    def test_detect_and_load_agree_on_dimensions(
+        self, tmp_path, photo, orientation
+    ):
+        # For orientation 3 the dimensions are unchanged, so no bounds
+        # check can catch a mismatch -- the crop just lands on the wrong
+        # part of the photo. The spaces have to agree by construction.
+        src = photo(160, 100, seed=4)
+        exif = Image.Exif()
+        exif[274] = orientation
+        p = tmp_path / "rot.jpg"
+        src.save(p, exif=exif)
+
+        from PIL import ImageOps
+        with Image.open(p) as opened:
+            measured = ImageOps.exif_transpose(opened).size
+        assert upscale.load(p).size == measured
+
+    def test_a_crop_lands_on_the_region_it_was_drawn_over(self, tmp_path):
+        # Mark the top-left quadrant red, save it rotated 180, then crop
+        # the top-left as the editor would report it. Must come back red.
+        im = Image.new("RGB", (160, 100), (0, 0, 255))
+        im.paste(Image.new("RGB", (80, 50), (255, 0, 0)), (0, 0))
+        exif = Image.Exif()
+        exif[274] = 3
+        p = tmp_path / "flipped.jpg"
+        im.transpose(Image.ROTATE_180).save(p, exif=exif)
+
+        got = upscale.load(p, (0, 0, 80, 50)).resize((1, 1)).getpixel((0, 0))
+        assert got[0] > 180 and got[2] < 80, f"crop landed elsewhere: {got}"
+
+
+class TestUnsupportedFormats:
+    def test_heic_is_set_aside_not_silently_dropped(self, tmp_path):
+        # The failure: written to originals/, counted as kept, then
+        # invisible to every later stage because photos.SUFFIXES has no
+        # .heic. HEIC is what an iPhone produces by default.
+        assert extract_email.is_excluded("IMG_1.HEIC", (4032, 3024)) is not None
+        assert "convert" in extract_email.is_excluded("IMG_1.HEIC", None)
+
+    @pytest.mark.parametrize("name", [
+        "a.heic", "a.HEIC", "a.avif", "a.tiff_but_not", "noextension",
+    ])
+    def test_anything_the_pipeline_cannot_see_is_excluded(self, name):
+        from pathlib import Path as _P
+        if _P(name).suffix.lower() in photos.SUFFIXES:
+            pytest.skip("supported")
+        assert extract_email.is_excluded(name, (4000, 3000)) is not None
+
+    def test_supported_formats_still_pass(self):
+        for name in ("a.jpg", "b.JPEG", "c.png", "d.webp"):
+            assert extract_email.is_excluded(name, (4000, 3000)) is None
+
+    def test_everything_kept_is_visible_to_the_pipeline(self, tmp_path, photo):
+        # The invariant: anything extract_email counts as kept must be
+        # found by photos.iter_images.
+        out = tmp_path / "originals"
+        out.mkdir()
+        for name in ("a.jpg", "b.PNG", "c.heic", "d.avif"):
+            (out / name).write_bytes(b"x")
+        kept = [n for n in ("a.jpg", "b.PNG", "c.heic", "d.avif")
+                if extract_email.is_excluded(n, (4000, 3000)) is None]
+        visible = {p.name for p in photos.iter_images(out)}
+        assert set(kept) <= visible, f"kept but invisible: {set(kept) - visible}"
+
+    def test_zero_height_does_not_divide_by_zero(self, tmp_path, capsys):
+        rows = [("weird.jpg", (400, 0), False, None)]
+        extract_email.print_manifest(rows, "m.eml", tmp_path, tmp_path)
+        assert "weird.jpg" in capsys.readouterr().out
 
 
 class TestCropsFileShape:

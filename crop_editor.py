@@ -274,7 +274,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit(f"{args.json} not found -- run detect_crops.py first")
 
     # Imported late so --help works without Pillow installed.
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     try:
         crops = photos.load_crops(args.json)
@@ -285,8 +285,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         p = args.input / name
         if not p.exists():
             continue
-        with Image.open(p) as im:
-            w, h = im.size
+        # Oriented size, matching detect_crops and upscale.load. The <img>
+        # the browser renders is oriented too, so a raw size here would
+        # draw the crop box against the wrong aspect ratio.
+        with Image.open(p) as opened:
+            w, h = ImageOps.exif_transpose(opened).size
         data.append({"name": name, "w": w, "h": h, "crop": crop})
 
     token = secrets.token_urlsafe(16)

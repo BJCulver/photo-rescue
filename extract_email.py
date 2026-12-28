@@ -35,6 +35,10 @@ MIN_SHORT_EDGE = 150
 # Only used for the manifest's "scale needed" column.
 TARGET_H = 1080
 
+# Formats a phone or mail client plausibly sends that Pillow will not open
+# without an extra plugin. Named so the manifest can say what to do.
+UNSUPPORTED_HINT = frozenset({".heic", ".heif", ".avif"})
+
 
 def jpeg_dimensions(data: bytes) -> Size | None:
     """Read (width, height) from a JPEG's SOF marker, or None.
@@ -83,9 +87,21 @@ def collect_images(eml_path: Path) -> list[tuple[str, bytes, Size | None]]:
 
 
 def is_excluded(name: str, dims: Size | None) -> str | None:
-    """Reason this is not a photo worth keeping, or None."""
+    """Reason this is not a photo the pipeline can use, or None.
+
+    The suffix check matters as much as the size one. Every later stage
+    finds files through photos.iter_images, so anything outside
+    photos.SUFFIXES would be written here, counted as kept, and then be
+    invisible from that point on -- HEIC being the obvious case, since it
+    is what an iPhone produces by default. Setting it aside with a reason
+    is the difference between "we told you" and silent loss.
+    """
     if name.lower().startswith("thumbnail"):
         return "mail-client thumbnail"
+    suffix = Path(name).suffix.lower()
+    if suffix not in photos.SUFFIXES:
+        hint = " -- convert to JPEG first" if suffix in UNSUPPORTED_HINT else ""
+        return f"unsupported format {suffix or '(none)'}{hint}"
     if dims and min(dims) < MIN_SHORT_EDGE:
         return f"too small ({dims[0]}x{dims[1]})"
     return None
@@ -151,9 +167,13 @@ def print_manifest(
     for name, dims, was_excluded, note in sorted(
         rows, key=lambda r: (r[1][0] * r[1][1]) if r[1] else 0
     ):
-        if dims:
+        if dims and dims[1] > 0:
             w, h = dims
             size, mp, scale = f"{w}x{h}", f"{w * h / 1e6:.2f}", f"{TARGET_H / h:.1f}x"
+        elif dims:
+            # A SOF marker can declare zero height; untrusted bytes from an
+            # email must not reach a divide.
+            size, mp, scale = f"{dims[0]}x{dims[1]}", "?", "?"
         else:
             size = mp = scale = "?"
         print(f"{name:<16} {size:>10} {mp:>6} {scale:>11}  {note or ''}")

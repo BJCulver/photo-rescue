@@ -44,7 +44,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Callable, Optional
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 import photos
 import review
@@ -262,8 +262,13 @@ def detect_crop(
     path: Path, cfg: DetectorConfig = DEFAULTS
 ) -> tuple[Rect | None, str]:
     """Propose a crop for one image. Returns (rect, note) or (None, reason)."""
+    # exif_transpose here because upscale.load() transposes before it
+    # crops. Measuring in the raw space and cropping in the oriented one
+    # lands the rectangle on the wrong part of a rotated photo -- and for
+    # orientation 3 (180 degrees) the dimensions match, so no bounds check
+    # can catch it.
     with Image.open(path) as opened:
-        im = opened.convert("L")
+        im = ImageOps.exif_transpose(opened).convert("L")
     w, h = im.size
     px = list(im.getdata())
 
@@ -413,8 +418,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     for p in files:
         # One unreadable file must not cost the user the review page.
         try:
-            with Image.open(p) as im:
-                dims = im.size
+            with Image.open(p) as opened:
+                dims = ImageOps.exif_transpose(opened).size
             if not args.redetect and p.name in existing:
                 crop, note = existing[p.name], "kept from crops.json"
             else:

@@ -11,6 +11,7 @@ warning.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 #: Extensions Pillow can open that a phone or mail client realistically sends.
@@ -97,3 +98,24 @@ def load_crops(path: Path) -> dict[str, list[int] | None]:
                 f"{path}: {name}: crop must be null or 4 integers, got {value!r}"
             )
     return data
+
+
+def same_directory(a: Path, b: Path) -> bool:
+    """True if two paths name the same directory on disk.
+
+    ``a.resolve() == b.resolve()`` is not sufficient. macOS ships a
+    case-insensitive filesystem by default, so ``originals`` and
+    ``ORIGINALS`` are one directory that resolves to two different strings
+    -- which let ``-o ORIGINALS`` slip past an earlier version of this
+    check and overwrite the source photos. os.path.samefile compares
+    device and inode, which is what actually decides whether a write lands
+    on the same files. Symlinks and bind mounts fall out correctly too.
+    """
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        # At least one path does not exist yet: fall back to a case-folded
+        # textual compare, which is right for the common typo.
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(
+            os.path.realpath(b)
+        )
