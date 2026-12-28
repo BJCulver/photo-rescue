@@ -402,10 +402,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"no images in {args.input}/ -- run extract_email.py first"
         )
 
-    existing = json.loads(args.json.read_text()) if args.json.exists() else {}
+    try:
+        existing = photos.load_crops(args.json)
+    except ValueError as err:
+        raise SystemExit(str(err)) from err
 
     results: list[Result] = []
     failures: list[str] = []
+    carried: dict[str, object] = {}
     for p in files:
         # One unreadable file must not cost the user the review page.
         try:
@@ -418,6 +422,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         except Exception as err:  # noqa: BLE001
             failures.append(f"{p.name}: {type(err).__name__}: {err}")
             print(f"     {p.name:<14} SKIPPED -- {type(err).__name__}: {err}")
+            # Carry the existing entry forward. Dropping it would silently
+            # delete a hand-made crop because the file happened to be
+            # unreadable on this run, and the .bak only saves you once.
+            if p.name in existing:
+                carried[p.name] = existing[p.name]
             continue
         results.append((p.name, dims, crop, note))
         print(f"{'CROP' if crop else '    '} {p.name:<14} {note}")
@@ -427,7 +436,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         backup.write_text(args.json.read_text())
         print(f"\nprevious {args.json} saved to {backup}")
 
-    payload = {name: (list(c) if c else None) for name, _, c, _ in results}
+    payload: dict[str, object] = {
+        name: (list(c) if c else None) for name, _, c, _ in results
+    }
+    payload.update(carried)
     args.json.write_text(json.dumps(payload, indent=2) + "\n")
     args.html.write_text(build_html(results, args.input.name))
 

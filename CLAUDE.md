@@ -38,7 +38,7 @@ These are load-bearing. Breaking one is a bug even if the tests pass.
    height independently. `verify_written()` then re-opens every written file
    and measures it. Do not "simplify" that back into comparing `plan_resize`'s
    output against its own input — that was the original bug, and it made the
-   check unreachable across 39,601 generated plans.
+   failure branch unreachable for every possible input.
 
 2. **The only pixels ever discarded are crops the user approved.** Framing
    pads, it never crops. There is no "fill the frame" mode, because that
@@ -63,8 +63,10 @@ approaches were tried and the history matters:
 - **Uniform-margin trimming** false-positives on photographs. A photo opening
   on cloudless sky has a per-row stddev indistinguishable from a letterbox
   bar. Guarded against by requiring a matching band at *both* ends and by
-  requiring the four corners to agree on a background colour. There is a
-  regression test for this.
+  requiring the four corners to agree on a background colour.
+  `test_flat_sky_at_top_only_is_not_a_letterbox` covers the *outcome*, but
+  neither guard is individually pinned: disabling either one, or both, leaves
+  the suite green. Treat them as under-tested, not tested.
 - **Mid-tone masking** (chrome is white, letterbox is black, photos are
   mid-tone) fragments badly, because real photos contain plenty of near-black
   and near-white pixels. It also started cropping clean photos. Abandoned.
@@ -134,10 +136,12 @@ is tested, break it and confirm something goes red:
 ./.venv/bin/python -m pytest -x -q
 ```
 
-An early pass found 13 of 14 introduced faults survived, including every
-security guard the README advertises. The suite now catches 15 of 15. When
-you add a guard, add the test that kills its removal -- and prove it by
-removing it.
+An early pass found 13 of 14 introduced faults survived. Many are now
+caught, but a later pass still found roughly half of a larger fault set
+surviving -- concentrated in `detect_crops.py`, whose tests assert loose
+outcomes on synthetic images. Do not treat a green suite as proof a guard
+works. When you add a guard, add the test that kills its removal, and prove
+it by removing it.
 
 ## Testing
 
@@ -145,7 +149,7 @@ removing it.
 ./.venv/bin/python -m pytest tests/ -q
 ```
 
-190 tests at 95% source-scoped coverage, no network, no fixtures on disk — `tests/conftest.py` synthesises
+Source-scoped coverage; run the command rather than trusting a number here, no network, no fixtures on disk — `tests/conftest.py` synthesises
 images. When adding tests for crop detection, add the negative case too:
 "does this leave a real photograph alone" is the question that matters.
 

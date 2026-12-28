@@ -418,18 +418,100 @@ class TestOutputNaming:
         assert once == [p.name for p in photos.iter_images(tmp_path)]
 
 
+class TestNeverOverwritesTheOriginals:
+    """The one unrecoverable mistake this tool could make."""
+
+    def test_refuses_output_equal_to_input(self, tmp_path, photo):
+        originals = tmp_path / "originals"
+        originals.mkdir()
+        photo(400, 300).save(originals / "only_copy.jpg")
+        before = (originals / "only_copy.jpg").read_bytes()
+        with pytest.raises(SystemExit, match="refusing to write"):
+            upscale.main([
+                "-i", str(originals), "-o", str(originals),
+                "--engine", "pillow", "--review", str(tmp_path / "r.html"),
+            ])
+        assert (originals / "only_copy.jpg").read_bytes() == before
+
+    def test_refuses_even_when_spelled_differently(self, tmp_path, photo):
+        # ./originals and originals/ and originals/../originals are the
+        # same directory; the guard resolves before comparing.
+        originals = tmp_path / "originals"
+        originals.mkdir()
+        photo(400, 300).save(originals / "a.jpg")
+        with pytest.raises(SystemExit, match="refusing to write"):
+            upscale.main([
+                "-i", str(originals), "-o", str(originals / ".." / "originals"),
+                "--engine", "pillow", "--review", str(tmp_path / "r.html"),
+            ])
+
+    def test_a_different_directory_is_fine(self, tmp_path, photo):
+        originals = tmp_path / "originals"
+        originals.mkdir()
+        photo(400, 300).save(originals / "a.jpg")
+        assert upscale.main([
+            "-i", str(originals), "-o", str(tmp_path / "out"),
+            "--engine", "pillow", "--review", str(tmp_path / "r.html"),
+        ]) == 0
+
+
+class TestUnreadableFileKeepsItsCrop:
+    def test_hand_made_crop_survives_an_unreadable_file(self, tmp_path, photo):
+        import json as _json
+        originals = tmp_path / "originals"
+        originals.mkdir()
+        photo(400, 300).save(originals / "good.jpg")
+        (originals / "bad.jpg").write_bytes(b"\xff\xd8not a jpeg")
+        crops = tmp_path / "crops.json"
+        crops.write_text(_json.dumps({"bad.jpg": [10, 10, 100, 100]}))
+        detect_crops.main([
+            "-i", str(originals), "-j", str(crops),
+            "--html", str(tmp_path / "c.html"),
+        ])
+        assert _json.loads(crops.read_text()).get("bad.jpg") == [10, 10, 100, 100]
+
+
 class TestCropsFileShape:
+    """crops.json is hand-editable, so all three consumers must survive it."""
+
     def test_rejects_a_non_object_crops_file(self, tmp_path):
         bad = tmp_path / "crops.json"
         bad.write_text("[1, 2, 3]")
-        with pytest.raises(SystemExit, match="expected an object"):
-            upscale.load_crops(bad)
+        with pytest.raises(ValueError, match="expected an object"):
+            photos.load_crops(bad)
 
     def test_rejects_malformed_json(self, tmp_path):
         bad = tmp_path / "crops.json"
         bad.write_text("{not json")
-        with pytest.raises(SystemExit, match="not valid JSON"):
-            upscale.load_crops(bad)
+        with pytest.raises(ValueError, match="not valid JSON"):
+            photos.load_crops(bad)
+
+    def test_rejects_a_bad_crop_value(self, tmp_path):
+        bad = tmp_path / "crops.json"
+        bad.write_text('{"a.jpg": "whoops"}')
+        with pytest.raises(ValueError, match="a.jpg"):
+            photos.load_crops(bad)
+
+    @pytest.mark.parametrize("mod", ["detect_crops", "upscale", "crop_editor"])
+    def test_every_consumer_rejects_it_cleanly(self, tmp_path, photo, mod):
+        # The validation was written once and two consumers kept a bare
+        # json.loads, so the same file crashed with JSONDecodeError in one
+        # and AttributeError in another.
+        import importlib
+        originals = tmp_path / "originals"
+        originals.mkdir()
+        photo(100, 80).save(originals / "a.jpg")
+        bad = tmp_path / "crops.json"
+        bad.write_text("[1, 2, 3]")
+        m = importlib.import_module(mod)
+        with pytest.raises(SystemExit):
+            m.main([
+                "-i", str(originals), "-j" if mod != "upscale" else "-c",
+                str(bad), "-o", str(tmp_path / "out"),
+            ] if mod == "upscale" else [
+                "-i", str(originals), "-j", str(bad),
+                "--html", str(tmp_path / "c.html"),
+            ])
 
     def test_missing_file_is_fine(self, tmp_path):
-        assert upscale.load_crops(tmp_path / "nope.json") == {}
+        assert photos.load_crops(tmp_path / "nope.json") == {}

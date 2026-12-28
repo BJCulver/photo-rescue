@@ -28,6 +28,8 @@ from collections.abc import Sequence
 from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 
+import photos
+
 PAGE = r"""<!doctype html><meta charset="utf-8"><title>Crop editor</title>
 <style>
  :root{color-scheme:light dark;--bg:#f4f4f6;--fg:#111;--card:#fff;--mut:#666}
@@ -274,7 +276,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Imported late so --help works without Pillow installed.
     from PIL import Image
 
-    crops = json.loads(args.json.read_text())
+    try:
+        crops = photos.load_crops(args.json)
+    except ValueError as err:
+        raise SystemExit(str(err)) from err
     data = []
     for name, crop in crops.items():
         p = args.input / name

@@ -10,6 +10,7 @@ warning.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 #: Extensions Pillow can open that a phone or mail client realistically sends.
@@ -55,3 +56,44 @@ def unique_path(directory: Path, name: str) -> Path:
         if not candidate.exists():
             return candidate
     raise RuntimeError(f"cannot find a free filename for {name!r}")
+
+
+def load_crops(path: Path) -> dict[str, list[int] | None]:
+    """Read crops.json, rejecting anything that is not a filename map.
+
+    This lives here, rather than in one consumer, because the validation
+    was written once in upscale.py and the other two consumers kept a bare
+    json.loads -- so a hand-edited file crashed detect_crops.py with a
+    JSONDecodeError and crop_editor.py with an AttributeError. The file is
+    documented as hand-editable, which makes it untrusted input in three
+    places, not one.
+
+    Values are checked too: each must be null or four integers. The bounds
+    check against a specific image stays in upscale.validate_crop, which
+    is the only caller that knows the image size.
+    """
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except json.JSONDecodeError as err:
+        raise ValueError(f"{path}: not valid JSON ({err})") from err
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"{path}: expected an object mapping filenames to crops, "
+            f"got {type(data).__name__}"
+        )
+    for name, value in data.items():
+        if value is None:
+            continue
+        if (
+            not isinstance(value, (list, tuple))
+            or len(value) != 4
+            or not all(
+                isinstance(v, int) and not isinstance(v, bool) for v in value
+            )
+        ):
+            raise ValueError(
+                f"{path}: {name}: crop must be null or 4 integers, got {value!r}"
+            )
+    return data

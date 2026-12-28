@@ -13,7 +13,6 @@ The only pixels discarded are the crops approved in crops.json.
 from __future__ import annotations
 
 import argparse
-import json
 import shutil
 import subprocess
 import sys
@@ -275,22 +274,6 @@ def output_name(path: Path, taken: set[str]) -> str:
     return candidate
 
 
-def load_crops(path: Path) -> dict[str, object]:
-    """Read crops.json, rejecting anything that is not a filename map."""
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text())
-    except json.JSONDecodeError as err:
-        raise SystemExit(f"{path}: not valid JSON ({err})") from err
-    if not isinstance(data, dict):
-        raise SystemExit(
-            f"{path}: expected an object mapping filenames to crops, "
-            f"got {type(data).__name__}"
-        )
-    return data
-
-
 def load(path: Path, crop: Rect | None = None) -> Image.Image:
     """Open, honour EXIF orientation, convert to RGB, apply an approved crop."""
     im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
@@ -362,8 +345,10 @@ def process_one(
     binary: Path | None,
 ) -> tuple[dict[str, object], tuple[Path, Size, str] | None]:
     """Handle one photo. Returns (manifest row, written record or None)."""
-    with Image.open(path) as probe:
-        src_w, src_h = probe.size
+    # Measure after exif_transpose: a rotated photo was labelled 400x300
+    # on the review page when its oriented source is 300x400.
+    oriented = load(path)
+    src_w, src_h = oriented.size
     im = load(path, box)
     crop_w, crop_h = im.size
 
@@ -396,11 +381,24 @@ def process_one(
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
+    # Writing into the input directory would overwrite the originals with
+    # upscaled frames. For a tool whose premise is that the sources are the
+    # only surviving copies, that is the one unrecoverable mistake it can
+    # make, so it is refused outright rather than warned about.
+    if args.output.resolve() == args.input.resolve():
+        sys.exit(
+            f"refusing to write into the input directory ({args.input}): "
+            "this would overwrite your originals. Choose a different -o."
+        )
+
     files = photos.iter_images(args.input)
     if not files:
         sys.exit(f"no images in {args.input}/ -- run extract_email.py first")
 
-    crops = load_crops(args.crops)
+    try:
+        crops = photos.load_crops(args.crops)
+    except ValueError as err:
+        raise SystemExit(str(err)) from err
     if not crops:
         print(f"note: no crops loaded from {args.crops}", file=sys.stderr)
 
@@ -432,7 +430,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         rows.append(row)
         if record is not None:
             written.append(record)
-    _unused =     print("-" * 60)
+    print("-" * 60)
 
     if args.dry_run:
         print(f"dry run -- {len(rows)} photos, nothing written")

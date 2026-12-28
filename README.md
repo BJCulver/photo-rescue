@@ -15,13 +15,18 @@ available, nobody could be asked to go find better ones, and a mistake that
 quietly cut someone out of a frame would not be noticed until the service.
 
 **How this was built.** In a day, pair-programming with Claude Code, against
-a real inbox of 36 photos. The git history is a single commit because that is
+a real inbox of 36 photos. The first commit is squashed because that is
 honestly what happened — the detector iterations described below took place in
-one working session, not across weeks. The problem framing, the measurements,
-the calls about what was good enough and when to stop automating are mine; a
-lot of the typing is not. The numbers quoted here come from that private set
-and cannot be reproduced from this repo, so treat them as context for the
-decisions rather than as benchmarks.
+one working session, not across weeks. The commits after it are review
+rounds: the project was handed to reviewers who were told to find reasons to
+reject it, and they found real defects, including a path by which the tool
+could overwrite the originals it exists to protect. The problem framing, the
+measurements, and the calls about what was good enough are mine; a lot of the
+typing is not.
+
+The numbers describing the source photos come from that private set and
+cannot be reproduced from this repo. Treat them as context for the decisions,
+not as benchmarks.
 
 ---
 
@@ -103,7 +108,7 @@ Already have a folder of images? Skip step 1 and drop them in `originals/`.
 ### Options
 
 ```sh
-./.venv/bin/python upscale.py --dry-run           # plan only; verifies aspect ratios
+./.venv/bin/python upscale.py --dry-run           # print the plan, write nothing
 ./.venv/bin/python upscale.py --engine pillow     # skip Real-ESRGAN
 ./.venv/bin/python upscale.py --pad none          # no uniform canvas
 ./.venv/bin/python upscale.py --canvas 1280x720
@@ -136,13 +141,12 @@ applies it to both axes — width and height are never computed independently.
 
 That alone is just an assertion, so every run also **re-opens each written
 file**, locates the photo inside its black bars, and compares the measured
-ratio against the source. An earlier version of this check compared
-`plan_resize`'s output against its own input, which meant it re-derived one
-scale factor and then checked that factor against itself — 39,601 generated
-plans produced zero failures, because the branch was unreachable. A guarantee
-that cannot fail is not a guarantee. The current check is tested against a
-deliberately stretched image, and `upscale.py` exits non-zero if any file
-drifts.
+ratio against the source. An earlier version compared `plan_resize`'s output
+against its own input — it re-derived one scale factor and then checked that
+factor against itself, so the failure branch was unreachable and no input
+could ever trip it. A guarantee that cannot fail is not a guarantee. The
+current check is tested against a deliberately stretched image, and
+`upscale.py` exits non-zero if any written file drifts.
 
 ### Cropping
 
@@ -199,34 +203,34 @@ is shown to anyone.
 ./.venv/bin/python -m pytest --cov --cov-report=term
 ```
 
-190 tests, no network and no image fixtures on disk — `tests/conftest.py`
-synthesises what it needs. Coverage is scoped to source (counting the test
-files would inflate it, since they are 100% covered by construction) and sits
-at **95%**: `photos.py` and `review.py` 100%, `detect_crops.py` 99%,
-`upscale.py` 97%, `extract_email.py` 94%, `crop_editor.py` 92%,
-`setup_realesrgan.py` 87%.
+No network and no image fixtures on disk — `tests/conftest.py` synthesises
+what it needs. Coverage is scoped to source; counting the test files would
+inflate it, since they are 100% covered by construction. The numbers change,
+so run the command rather than trusting a figure written here.
 
-The count is the least interesting number here. What the suite is built
-around is **mutation testing**: deliberately breaking a guard and checking
-something goes red. A review found that 13 of 14 introduced faults survived —
-including every security guard described under [Privacy](#privacy), the
-unsharp parameters above, and EXIF orientation. The suite now catches 15 of
-15, among them:
+The suite is maintained by **mutation testing**: break a guard on purpose and
+check that something goes red. That is how most of these tests came to exist,
+after a review showed that deleting a guard often changed nothing. Faults that
+are now caught include:
 
 | deliberate fault | caught by |
 |---|---|
+| output filenames collide, destroying a photo | `test_same_stem_different_extensions_do_not_collide` |
+| writing output into the input directory | `test_refuses_output_equal_to_input` |
 | crop editor serves the project root, not just images | `test_refuses_anything_outside_img` |
 | crop editor accepts a write with no token | `test_rejects_a_post_without_the_token` |
 | installer skips SHA-256 verification | `test_refuses_a_bad_checksum` |
-| installer lets a `../` zip member escape | `test_archive_members_cannot_escape_the_tools_directory` |
 | unsharp `threshold` 3 → 0 | `test_threshold_is_not_zero` |
 | EXIF orientation ignored | `test_rotates_a_sideways_photo` |
-| output filenames collide | `test_same_stem_different_extensions_do_not_collide` |
 | re-running discards hand-made crops | `test_hand_edited_crops_survive_a_rerun` |
 
-The negative tests matter for the same reason: they encode real false
-positives — the blue-sky photo above, two distinct photos sharing a filename,
-an out-of-bounds hand-edited crop.
+**What is not well covered**, so you do not have to find out by reading: the
+crop detector's internals. Its tests assert outcomes on synthetic images with
+several pixels of tolerance, which is loose enough that many internal changes
+still pass — off-by-ones in the band arithmetic, the corner-agreement guard,
+and the both-ends requirement are not individually pinned. That is the module
+the design treats as risky, and it is the weakest part of the suite. The
+mitigation is `crop_editor.py` and human review, not the tests.
 
 ## Privacy
 
