@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A new push supersedes an in-flight run for the same ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 3.9 is the floor because macOS ships it, and extract_email.py is
+          # written to run on system Python before the venv exists. Ubuntu
+          # 26.04 no longer offers it, hence the pinned older runner.
+          - {python-version: "3.9", os: ubuntu-22.04}
+          - {python-version: "3.11", os: ubuntu-latest}
+          - {python-version: "3.13", os: ubuntu-latest}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: pytest
+      # extract_email.py must keep working without Pillow installed.
+      - name: stdlib-only extractor
+        run: python -c "import extract_email; assert extract_email.jpeg_dimensions(b'') is None"

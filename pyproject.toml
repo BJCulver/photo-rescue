@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "photo-rescue"
+version = "1.0.0"
+description = "Recover and upscale low-resolution photos for a slideshow"
+requires-python = ">=3.9"
+dependencies = ["Pillow>=10.0"]
+
+# Flat layout with several entry-point scripts, each runnable directly.
+# Setuptools will not guess at this, so the modules are listed explicitly.
+[tool.setuptools]
+py-modules = [
+    "extract_email",
+    "detect_crops",
+    "crop_editor",
+    "upscale",
+    "review",
+    "photos",
+    "setup_realesrgan",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 88
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4"]
+ignore = ["E501"]

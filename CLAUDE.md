@@ -1,0 +1,136 @@
+# CLAUDE.md
+
+Guidance for Claude Code when working in this repository.
+
+## What this is
+
+A four-stage pipeline that turns low-resolution photos out of an email
+attachment into a uniform set of slideshow frames: extract → detect crops →
+hand-adjust crops → upscale and frame.
+
+It was written for a specific, unhappy case — family photos for a memorial
+slideshow that had already been through several rounds of downscaling before
+anyone asked for them. That context explains most of the design decisions
+below, and should be preserved rather than optimised away.
+
+## Hard rules
+
+**Never commit photos.** This repository is public; the images it processes
+are private family photographs. `.gitignore` blocks `originals/`, `output/`,
+`*.jpg`, `*.eml` and friends. Do not relax those rules, do not add image
+fixtures to the repo, and do not `git add -f` an image. Tests generate their
+own synthetic images at runtime.
+
+**Never upload the photos anywhere.** The review pages are deliberately plain
+local HTML files, and the crop editor binds to `127.0.0.1`. Do not add
+telemetry, cloud upscaling APIs, or a "share" feature.
+
+**Use the project venv.** Always `./.venv/bin/python`, never bare `python3`
+for anything that imports Pillow. The one exception is `extract_email.py`,
+which is deliberately stdlib-only so it runs before the venv exists.
+
+## Design invariants
+
+These are load-bearing. Breaking one is a bug even if the tests pass.
+
+1. **Aspect ratio is preserved by construction.** `plan_resize()` computes a
+   single scale factor and applies it to both axes. Never compute width and
+   height independently. `verify_written()` then re-opens every written file
+   and measures it. Do not "simplify" that back into comparing `plan_resize`'s
+   output against its own input — that was the original bug, and it made the
+   check unreachable across 39,601 generated plans.
+
+2. **The only pixels ever discarded are crops the user approved.** Framing
+   pads, it never crops. There is no "fill the frame" mode, because that
+   would silently cut content out of photos that cannot be re-shot.
+
+3. **A missed crop is better than a wrong crop.** Leaving phone UI in a frame
+   is embarrassing and fixable. Cropping someone's head out of the only
+   surviving copy of a photo is neither. Every threshold in
+   `detect_crops.py` is biased toward doing nothing, and `min_area` plus the
+   aspect check exist to reject confident-but-wrong results.
+
+4. **Black bars are solid black.** An earlier version filled the margins with
+   a blurred enlargement of the photo. It was rejected: the frame should not
+   invent imagery.
+
+## Known limitations — do not "fix" these naively
+
+`detect_crops.py` finds roughly the right region on about 11 of 13 real
+screenshots and leaves slivers of phone UI behind. This is known. Three
+approaches were tried and the history matters:
+
+- **Uniform-margin trimming** false-positives on photographs. A photo opening
+  on cloudless sky has a per-row stddev indistinguishable from a letterbox
+  bar. Guarded against by requiring a matching band at *both* ends and by
+  requiring the four corners to agree on a background colour. There is a
+  regression test for this.
+- **Mid-tone masking** (chrome is white, letterbox is black, photos are
+  mid-tone) fragments badly, because real photos contain plenty of near-black
+  and near-white pixels. It also started cropping clean photos. Abandoned.
+- **Layered background peeling** is what ships. It stalls on rows containing
+  antialiased UI text, which is why slivers survive.
+
+The accepted answer is `crop_editor.py`, not a better heuristic. If you are
+tempted to tune thresholds, run the full test suite and check the negative
+tests first — they encode real false positives.
+
+Thresholds live in `DetectorConfig`, a frozen dataclass that validates its
+own ranges and is exposed field-by-field on the CLI. Add a new threshold
+there rather than as a module constant, and give it a docstring entry naming
+the failure it prevents.
+
+## Layout
+
+| File | Role |
+|---|---|
+| `extract_email.py` | `.eml` → `originals/`. Stdlib only. |
+| `detect_crops.py` | Proposes crops → `crops.json`, `crops.html`. |
+| `crop_editor.py` | Local drag-to-adjust editor; writes `crops.json`. |
+| `upscale.py` | Crop, upscale, frame → `output/`, `review.html`. |
+| `review.py` | Shared HTML/CSS for the review pages. |
+| `photos.py` | Finding images on disk; filename-collision handling. |
+| `setup_realesrgan.py` | Downloads and verifies the upscaler binary. |
+
+`crops.json` is the contract between stages 2/3 and stage 4: a map of
+filename → `[x0, y0, x1, y1]` or `null`. It is hand-editable and gitignored.
+
+## Things that were already broken once
+
+Each of these shipped, was caught in review, and is now covered by a test.
+Do not reintroduce them:
+
+- `glob("*.jpg")` in the pipeline stages. It skipped `.JPG`/`.jpeg`/`.png`,
+  which `extract_email.py` happily writes. Use `photos.iter_images()`.
+- Writing attachments at their given filename. Two distinct photos named
+  `image.jpg` meant one silently overwrote the other while the manifest
+  reported both. Use `photos.unique_path()`.
+- An aspect-ratio check that compared a function's output to its own input.
+- `review.build()` interpolating filenames into HTML without escaping, while
+  `detect_crops.build_html()` escaped correctly.
+- `crops.json` consumed without validation. Pillow pads an out-of-bounds crop
+  with black rather than erroring, inventing pixels into a finished frame.
+
+## Testing
+
+```sh
+./.venv/bin/python -m pytest tests/ -q
+```
+
+123 tests at 82% coverage, no network, no fixtures on disk — `tests/conftest.py` synthesises
+images. When adding tests for crop detection, add the negative case too:
+"does this leave a real photograph alone" is the question that matters.
+
+## Type hints
+
+Every module uses `from __future__ import annotations` with modern builtin
+generics (`tuple[int, int]`, `X | None`) while still targeting 3.9. Keep new
+code annotated; `ruff` enforces the style via the `UP` rules.
+
+## Style
+
+Match what is there: stdlib-first, no framework, module-level functions over
+classes, argparse CLIs with a `main(argv=None)` that returns an exit code.
+Comments explain *why* a threshold or guard exists, usually by naming the
+failure it prevents. Keep that — those comments are the record of what was
+already tried.

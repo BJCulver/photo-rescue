@@ -1,0 +1,236 @@
+# Photo rescue for a memorial slideshow
+
+Turns a folder of small, heavily-compressed photos — the kind that arrive as
+email attachments after being forwarded, screenshotted and re-shared a few
+times — into a uniform set of 1920×1080 slideshow frames.
+
+It extracts images from a `.eml`, crops phone-screenshot chrome off the ones
+that need it, upscales with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN),
+and frames everything to a consistent size without ever distorting or
+silently cropping a photo.
+
+I wrote this to prepare photos for a family member's funeral. The constraints
+that shaped it are specific to that: the source files were the only copies
+available, nobody could be asked to go find better ones, and a mistake that
+quietly cut someone out of a frame would not be noticed until the service.
+
+**How this was built.** In a day, pair-programming with Claude Code, against
+a real inbox of 36 photos. The git history is a single commit because that is
+honestly what happened — the detector iterations described below took place in
+one working session, not across weeks. The problem framing, the measurements,
+the calls about what was good enough and when to stop automating are mine; a
+lot of the typing is not. The numbers quoted here come from that private set
+and cannot be reproduced from this repo, so treat them as context for the
+decisions rather than as benchmarks.
+
+---
+
+## Why it exists
+
+The photos I was given were between 0.01 and 0.48 megapixels — 25× to 100×
+smaller than a phone original. Measured from the JPEG headers:
+
+| Long edge | Count |
+|---|---|
+| 400 px | 19 |
+| 533 px | 1 |
+| 640 px | 12 |
+| 800 px | 1 |
+| 865 px | 2 |
+| 100 px | 1 (an avatar, not a photo) |
+
+That is 36 attachments: 34 photos, plus the avatar and a mail-client
+thumbnail that get set aside.
+
+EXIF was stripped from 35 of 36 files, and a third of them had the exact
+aspect ratio of an iPhone screen — they were *screenshots of photos*, complete
+with status bar, timestamp and toolbar. Asking the sender to resend at full
+size would not have recovered those; the detail was gone several steps before
+the email existed.
+
+That is the situation this handles: **the files you have are the files you
+get.**
+
+## What it can and cannot do
+
+Good for a **1080p slideshow**. Not good for anything printed.
+
+A 400×300 source is a 1.3″ × 1.0″ print at 300 DPI. An 8×10 needs 2400×3000
+pixels and no upscaler invents that from 0.12 MP. Don't target 4K either — a
+400×300 source needs 7.2× to fill a 4K frame and turns to mush. 1080p needs
+about 3.6×, which Real-ESRGAN handles respectably.
+
+## Setup
+
+Everything installs into a project-local `.venv/`. Nothing touches system
+Python.
+
+```sh
+python3 -m venv .venv
+./.venv/bin/pip install -r requirements.txt
+python3 setup_realesrgan.py          # optional but recommended, ~50 MB
+```
+
+`setup_realesrgan.py` downloads the upstream macOS release, verifies its
+SHA-256, unpacks it into `tools/`, and clears the Gatekeeper quarantine flag.
+The release is a universal binary, so it runs natively on Apple Silicon — no
+PyTorch, no Rosetta. Roughly 7 seconds per photo on an M1.
+
+Without it everything still works; `upscale.py` falls back to Lanczos
+resampling and says so.
+
+## Usage
+
+```sh
+# 1. unpack the email (stdlib only — runs before the venv exists)
+python3 extract_email.py ~/Downloads/Photos.eml
+
+# 2. propose crops for the screenshots
+./.venv/bin/python detect_crops.py
+
+# 3. fix them by hand — opens a browser, drag a box, press Save
+./.venv/bin/python crop_editor.py
+
+# 4. upscale and frame
+./.venv/bin/python upscale.py
+open review.html
+```
+
+Step 3 is not optional busywork — see [Cropping](#cropping) below.
+
+Already have a folder of images? Skip step 1 and drop them in `originals/`.
+
+### Options
+
+```sh
+./.venv/bin/python upscale.py --dry-run           # plan only; verifies aspect ratios
+./.venv/bin/python upscale.py --engine pillow     # skip Real-ESRGAN
+./.venv/bin/python upscale.py --pad none          # no uniform canvas
+./.venv/bin/python upscale.py --canvas 1280x720
+./.venv/bin/python upscale.py --max-scale 3       # clamp the worst upscales harder
+```
+
+## How it works
+
+**Extraction** walks the MIME tree with the stdlib `email` module, decodes
+RFC 2047 filenames (`=?UTF-8?b?UGljODQuanBn?=` → `Pic84.jpg`), deduplicates by
+SHA-256, and sets aside anything that is clearly not a photo — tiny avatars,
+mail-client thumbnails — in `originals/_excluded/` rather than deleting it.
+
+**Cropping** peels uniform background bands inward, one background colour at
+a time, so it can strip white app chrome and then the dark letterbox nested
+inside it. See below for why this is harder than it sounds.
+
+**Upscaling** runs Real-ESRGAN at its native 4×, resamples down to the target
+with Lanczos, then applies an unsharp mask with `threshold=3` — which leaves
+flat areas alone, so the JPEG blocking these files carry in skies and walls
+isn't amplified into visible noise.
+
+**Framing** centres the photo on a solid black canvas. It pads; it never
+crops.
+
+### Aspect ratio
+
+Preserved by construction: `plan_resize()` computes one scale factor and
+applies it to both axes — width and height are never computed independently.
+
+That alone is just an assertion, so every run also **re-opens each written
+file**, locates the photo inside its black bars, and compares the measured
+ratio against the source. An earlier version of this check compared
+`plan_resize`'s output against its own input, which meant it re-derived one
+scale factor and then checked that factor against itself — 39,601 generated
+plans produced zero failures, because the branch was unreachable. A guarantee
+that cannot fail is not a guarantee. The current check is tested against a
+deliberately stretched image, and `upscale.py` exits non-zero if any file
+drifts.
+
+### Cropping
+
+This is the part that didn't fully work, and the README should say so.
+
+Automatic detection finds roughly the right region on 11 of 13 real
+screenshots but leaves slivers of phone UI behind. Three approaches were
+tried:
+
+- **Uniform-margin trimming** false-positives on photographs. One photo in my
+  set opened on 92 rows of cloudless blue sky with a per-row standard
+  deviation under 12 — indistinguishable from a letterbox bar. Naive trimming
+  would have thrown away a third of the image.
+- **Mid-tone masking** (chrome is white, letterbox is black, photos are
+  mid-tone) fragments, because real photos contain plenty of near-black and
+  near-white pixels. It also started cropping clean photos.
+- **Layered background peeling** is what ships. It stalls on rows containing
+  antialiased UI text, which is why slivers survive.
+
+Every threshold lives in a frozen, self-validating `DetectorConfig` dataclass
+rather than as literals in the code, and all ten are exposed as CLI flags —
+so tuning for a different phone or app does not mean editing source:
+
+```sh
+./.venv/bin/python detect_crops.py --band-fraction 0.85 --min-area 0.2
+```
+
+But rather than keep tuning thresholds against a dataset of 13, the answer is
+`crop_editor.py`: a local page where you drag a rectangle over each photo and
+press Save. It writes `crops.json`, which survives re-running everything else.
+A few seconds per photo, and it is *correct*, which a heuristic was not going
+to be.
+
+The guiding rule throughout: **a missed crop is better than a wrong crop.**
+Leaving phone UI in a frame is embarrassing and fixable. Cropping someone's
+head out of the only surviving copy of a photo is neither.
+
+## A caution about AI upscaling
+
+Real-ESRGAN reconstructs detail by inference. On faces that means it can
+subtly change what someone looked like — which, for a memorial, matters more
+than sharpness.
+
+This pipeline deliberately does **not** apply face-specific restoration
+(GFPGAN, CodeFormer), which is far more aggressive. `review.html` puts every
+original beside its result at true pixel size so you can check before anything
+is shown to anyone.
+
+## Tests
+
+```sh
+./.venv/bin/pip install -e ".[dev]"
+./.venv/bin/python -m pytest
+./.venv/bin/python -m pytest --cov=. --cov-report=term   # 82% overall
+```
+
+No network and no image fixtures on disk — `tests/conftest.py` synthesises
+what it needs.
+
+Coverage is 82% overall, but unevenly: `review.py` 100%, `photos.py` 94%,
+`detect_crops.py` 91%, `upscale.py` 88%, `extract_email.py` 70%, and the two
+interactive entry points (`crop_editor.py`, `setup_realesrgan.py`) are low —
+their `main()` loops run a web server and download 50 MB respectively, so only
+their importable logic is exercised.
+
+The negative tests matter more than the count. They encode real false
+positives — the blue-sky photo above, two distinct photos sharing a filename,
+an out-of-bounds hand-edited crop — and several were written *after* mutation
+testing showed the suite could not detect a broken upscaler. Replacing
+`process()` with a bare resize, or disabling the `max_aspect` guard, used to
+pass everything; both now fail.
+
+## Privacy
+
+This repo is public; the photos are not. `.gitignore` blocks `originals/`,
+`output/`, `*.jpg`, `*.eml` and the generated review pages. Nothing is ever
+uploaded: the review pages are plain local files, and the crop editor binds to
+`127.0.0.1`, serves only the image directory (not the project root), and gates
+writes on a per-run token so another page in the same browser cannot overwrite
+your crops.
+
+If you fork this, check `git status` before your first push.
+
+## Requirements
+
+macOS (the Real-ESRGAN binary is macOS-only; everything else is portable),
+Python 3.9+, Pillow. Real-ESRGAN is optional.
+
+## License
+
+MIT.
