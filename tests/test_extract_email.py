@@ -117,7 +117,7 @@ class TestExtractToDisk:
         out = tmp_path / "originals"
         rows = ee.extract(eml, out)
         assert not (out / "b.jpg").exists()
-        assert any("duplicate" in (r[2] or "") for r in rows)
+        assert any("duplicate" in (r[3] or "") for r in rows)
 
     def test_is_idempotent(self, tmp_path):
         eml = write_eml(tmp_path / "m.eml", [("a.jpg", jpeg_bytes())])
@@ -152,6 +152,37 @@ class TestExtractToDisk:
         assert {Image.open(f).size for f in written} == {(400, 300), (640, 480)}
         # The manifest must name the files that actually exist.
         assert {r[0] for r in rows} == {f.name for f in written}
+
+    def test_manifest_counts_match_the_filesystem(self, tmp_path):
+        # Counting on "has a note" reported renamed photos as discarded:
+        # three distinct photos sharing a name were announced as
+        # "1 kept, 3 set aside" while _excluded/ was empty.
+        eml = write_eml(tmp_path / "m.eml", [
+            ("image.jpg", jpeg_bytes(400, 300, (255, 0, 0))),
+            ("image.jpg", jpeg_bytes(400, 300, (0, 255, 0))),
+            ("Pic71.jpg", jpeg_bytes(100, 100)),
+        ])
+        out = tmp_path / "originals"
+        rows = ee.extract(eml, out)
+        kept = sum(1 for r in rows if not r[2])
+        excluded = sum(1 for r in rows if r[2])
+        assert kept == len(list(out.glob("*.jpg")))
+        assert excluded == len(list((out / "_excluded").glob("*.jpg")))
+        assert (kept, excluded) == (2, 1)
+
+    def test_printed_manifest_totals_match_the_filesystem(self, tmp_path, capsys):
+        eml = write_eml(tmp_path / "m.eml", [
+            ("image.jpg", jpeg_bytes(400, 300, (255, 0, 0))),
+            ("image.jpg", jpeg_bytes(400, 300, (0, 255, 0))),
+            ("Pic71.jpg", jpeg_bytes(100, 100)),
+        ])
+        out = tmp_path / "originals"
+        ee.main([str(eml), "-o", str(out)])
+        printed = capsys.readouterr().out
+        n_kept = len(list(out.glob("*.jpg")))
+        n_excl = len(list((out / "_excluded").glob("*.jpg")))
+        assert f"{n_kept} photos ->" in printed, printed
+        assert f"{n_excl} set aside ->" in printed, printed
 
     def test_does_not_modify_the_source_email(self, tmp_path):
         eml = write_eml(tmp_path / "m.eml", [("a.jpg", jpeg_bytes())])

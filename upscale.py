@@ -251,6 +251,46 @@ def validate_crop(crop: object, size: Size, name: str) -> Rect:
     return x0, y0, x1, y1
 
 
+def output_name(path: Path, taken: set[str]) -> str:
+    """Output filename for one source, unique within a run.
+
+    Everything is written as JPEG, so a naive stem + ".jpg" collapses
+    a.jpg, a.png and a.jpeg onto one file and destroys two photos. The
+    disambiguator is the source extension rather than a counter, so the
+    mapping stays stable across runs instead of drifting to -2, -3 each
+    time; photos.unique_path is deliberately not used here because it
+    keys off what is already on disk.
+    """
+    base = f"{path.stem}.jpg"
+    if base not in taken:
+        taken.add(base)
+        return base
+    tag = path.suffix.lstrip(".").lower()
+    candidate = f"{path.stem}-{tag}.jpg"
+    n = 2
+    while candidate in taken:
+        candidate = f"{path.stem}-{tag}-{n}.jpg"
+        n += 1
+    taken.add(candidate)
+    return candidate
+
+
+def load_crops(path: Path) -> dict[str, object]:
+    """Read crops.json, rejecting anything that is not a filename map."""
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except json.JSONDecodeError as err:
+        raise SystemExit(f"{path}: not valid JSON ({err})") from err
+    if not isinstance(data, dict):
+        raise SystemExit(
+            f"{path}: expected an object mapping filenames to crops, "
+            f"got {type(data).__name__}"
+        )
+    return data
+
+
 def load(path: Path, crop: Rect | None = None) -> Image.Image:
     """Open, honour EXIF orientation, convert to RGB, apply an approved crop."""
     im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
@@ -276,6 +316,13 @@ def parse_size(s: str) -> Size:
     return w, h
 
 
+def positive_scale(s: str) -> float:
+    v = float(s)
+    if v <= 0:
+        raise argparse.ArgumentTypeError("max-scale must be greater than 0")
+    return v
+
+
 def positive_quality(s: str) -> int:
     q = int(s)
     if not 1 <= q <= 100:
@@ -298,12 +345,52 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--engine", choices=("auto", "pillow", "realesrgan"),
                     default="auto")
     ap.add_argument("--tools", type=Path, default=Path("tools"))
-    ap.add_argument("--max-scale", type=float, default=4.0,
+    ap.add_argument("--max-scale", type=positive_scale, default=4.0,
                     help="warn and clamp past this upscale factor")
     ap.add_argument("--quality", type=positive_quality, default=95)
     ap.add_argument("--review", type=Path, default=Path("review.html"))
     ap.add_argument("-n", "--dry-run", action="store_true")
     return ap
+
+
+def process_one(
+    path: Path,
+    box: object,
+    taken: set[str],
+    args: argparse.Namespace,
+    engine: str,
+    binary: Path | None,
+) -> tuple[dict[str, object], tuple[Path, Size, str] | None]:
+    """Handle one photo. Returns (manifest row, written record or None)."""
+    with Image.open(path) as probe:
+        src_w, src_h = probe.size
+    im = load(path, box)
+    crop_w, crop_h = im.size
+
+    tw, th, scale, clamped = plan_resize(
+        crop_w, crop_h, args.canvas, args.max_scale
+    )
+    name = output_name(path, taken)
+    print(
+        f"{path.name:<14} {f'{src_w}x{src_h}':>10} "
+        f"{(f'{crop_w}x{crop_h}' if box else '-'):>10} "
+        f"{scale:>6.2f}x {f'{tw}x{th}':>11}"
+        f"{' (clamped)' if clamped else ''}"
+    )
+    row = {
+        "name": name, "source": path.name, "src_w": src_w, "src_h": src_h,
+        "crop_w": crop_w, "crop_h": crop_h, "tw": tw, "th": th,
+        "out_w": tw if args.pad == "none" else args.canvas[0],
+        "out_h": th if args.pad == "none" else args.canvas[1],
+        "scale": scale, "cropped": bool(box),
+    }
+    if args.dry_run:
+        return row, None
+
+    out = frame(process(im, (tw, th), engine, binary), args.canvas, args.pad)
+    dest = args.output / name
+    out.save(dest, quality=args.quality, subsampling=0, optimize=True)
+    return row, (dest, (crop_w, crop_h), path.name)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -313,7 +400,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not files:
         sys.exit(f"no images in {args.input}/ -- run extract_email.py first")
 
-    crops = json.loads(args.crops.read_text()) if args.crops.exists() else {}
+    crops = load_crops(args.crops)
     if not crops:
         print(f"note: no crops loaded from {args.crops}", file=sys.stderr)
 
@@ -327,42 +414,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.output.mkdir(parents=True, exist_ok=True)
 
     rows: list[dict[str, object]] = []
-    written: list[tuple[Path, Size]] = []
+    written: list[tuple[Path, Size, str]] = []
     print(f"\n{'file':<14} {'source':>10} {'crop':>10} {'scale':>7} {'output':>11}")
     print("-" * 60)
 
+    taken: set[str] = set()
+    failures: list[str] = []
     for path in files:
-        box = crops.get(path.name)
-        with Image.open(path) as probe:
-            src_w, src_h = probe.size
-        im = load(path, box)
-        crop_w, crop_h = im.size
-
-        tw, th, scale, clamped = plan_resize(
-            crop_w, crop_h, args.canvas, args.max_scale
-        )
-        print(
-            f"{path.name:<14} {f'{src_w}x{src_h}':>10} "
-            f"{(f'{crop_w}x{crop_h}' if box else '-'):>10} "
-            f"{scale:>6.2f}x {f'{tw}x{th}':>11}"
-            f"{' (clamped)' if clamped else ''}"
-        )
-        rows.append({
-            "name": path.name, "src_w": src_w, "src_h": src_h,
-            "crop_w": crop_w, "crop_h": crop_h, "tw": tw, "th": th,
-            "out_w": tw if args.pad == "none" else args.canvas[0],
-            "out_h": th if args.pad == "none" else args.canvas[1],
-            "scale": scale, "cropped": bool(box),
-        })
-        if args.dry_run:
+        try:
+            row, record = process_one(
+                path, crops.get(path.name), taken, args, engine, binary
+            )
+        except Exception as err:  # noqa: BLE001 - one bad file must not abort
+            failures.append(f"{path.name}: {type(err).__name__}: {err}")
+            print(f"{path.name:<14} SKIPPED -- {type(err).__name__}: {err}")
             continue
-
-        out = frame(process(im, (tw, th), engine, binary), args.canvas, args.pad)
-        dest = (args.output / path.name).with_suffix(".jpg")
-        out.save(dest, quality=args.quality, subsampling=0, optimize=True)
-        written.append((dest, (crop_w, crop_h)))
-
-    print("-" * 60)
+        rows.append(row)
+        if record is not None:
+            written.append(record)
+    _unused =     print("-" * 60)
 
     if args.dry_run:
         print(f"dry run -- {len(rows)} photos, nothing written")
@@ -371,8 +441,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # Verify against the files actually on disk, not against the plan.
     complaints = [
-        f"{dest.name}: {why}"
-        for dest, source in written
+        f"{src_name} -> {dest.name}: {why}"
+        for dest, source, src_name in written
         if (why := verify_written(dest, source, args.pad, args.canvas))
     ]
     if complaints:
@@ -382,12 +452,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         print(f"verified {len(written)} written files: aspect ratio preserved")
 
+    # Written even when some files failed: skipping the human-review step
+    # because of one bad file is the worst possible response to a bad file.
     args.review.write_text(
         review.build(rows, args.input.name, args.output.name)
     )
     print(f"{len(rows)} photos -> {args.output}/")
+    if failures:
+        print(f"\n{len(failures)} file(s) could not be processed:")
+        for f in failures:
+            print("  " + f)
     print(f"review: open {args.review}")
-    return 1 if complaints else 0
+    return 1 if (complaints or failures) else 0
 
 
 if __name__ == "__main__":

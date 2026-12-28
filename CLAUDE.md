@@ -109,7 +109,35 @@ Do not reintroduce them:
 - `review.build()` interpolating filenames into HTML without escaping, while
   `detect_crops.build_html()` escaped correctly.
 - `crops.json` consumed without validation. Pillow pads an out-of-bounds crop
-  with black rather than erroring, inventing pixels into a finished frame.
+  with black rather than erroring, inventing pixels into a finished frame. Its
+  top-level shape is checked too: it must be an object, not arbitrary JSON.
+- Output filenames built as `path.stem + ".jpg"`. Every output is JPEG, so
+  `a.jpg` and `a.png` collapsed onto one file and destroyed a photo -- the
+  same clobbering bug as above, reintroduced in a second module that already
+  imported the helper written to prevent it. Grep for the pattern before
+  assuming a fix is global. Use `output_name()`.
+- A per-file exception aborting the whole run, leaving `review.html` unwritten
+  and the human-review step skipped. Both stages isolate per file, report what
+  was skipped, and still write the page.
+- Manifest counts derived from "does this row have a note". Renames and
+  duplicates carry notes too, so kept photos were reported as discarded.
+- Forcing a 404 by returning a path containing a NUL byte; it escaped as an
+  uncaught ValueError on every browser's `/favicon.ico`.
+
+## Mutation testing
+
+Coverage is not the bar here; surviving faults are. Before claiming a guard
+is tested, break it and confirm something goes red:
+
+```sh
+# flip a threshold, delete a check, then:
+./.venv/bin/python -m pytest -x -q
+```
+
+An early pass found 13 of 14 introduced faults survived, including every
+security guard the README advertises. The suite now catches 15 of 15. When
+you add a guard, add the test that kills its removal -- and prove it by
+removing it.
 
 ## Testing
 
@@ -117,7 +145,7 @@ Do not reintroduce them:
 ./.venv/bin/python -m pytest tests/ -q
 ```
 
-123 tests at 82% coverage, no network, no fixtures on disk — `tests/conftest.py` synthesises
+190 tests at 95% source-scoped coverage, no network, no fixtures on disk — `tests/conftest.py` synthesises
 images. When adding tests for crop detection, add the negative case too:
 "does this leave a real photograph alone" is the question that matters.
 

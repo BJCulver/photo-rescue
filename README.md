@@ -67,7 +67,7 @@ Python.
 
 ```sh
 python3 -m venv .venv
-./.venv/bin/pip install -r requirements.txt
+./.venv/bin/pip install -e .
 python3 setup_realesrgan.py          # optional but recommended, ~50 MB
 ```
 
@@ -196,24 +196,37 @@ is shown to anyone.
 ```sh
 ./.venv/bin/pip install -e ".[dev]"
 ./.venv/bin/python -m pytest
-./.venv/bin/python -m pytest --cov=. --cov-report=term   # 82% overall
+./.venv/bin/python -m pytest --cov --cov-report=term
 ```
 
-No network and no image fixtures on disk — `tests/conftest.py` synthesises
-what it needs.
+190 tests, no network and no image fixtures on disk — `tests/conftest.py`
+synthesises what it needs. Coverage is scoped to source (counting the test
+files would inflate it, since they are 100% covered by construction) and sits
+at **95%**: `photos.py` and `review.py` 100%, `detect_crops.py` 99%,
+`upscale.py` 97%, `extract_email.py` 94%, `crop_editor.py` 92%,
+`setup_realesrgan.py` 87%.
 
-Coverage is 82% overall, but unevenly: `review.py` 100%, `photos.py` 94%,
-`detect_crops.py` 91%, `upscale.py` 88%, `extract_email.py` 70%, and the two
-interactive entry points (`crop_editor.py`, `setup_realesrgan.py`) are low —
-their `main()` loops run a web server and download 50 MB respectively, so only
-their importable logic is exercised.
+The count is the least interesting number here. What the suite is built
+around is **mutation testing**: deliberately breaking a guard and checking
+something goes red. A review found that 13 of 14 introduced faults survived —
+including every security guard described under [Privacy](#privacy), the
+unsharp parameters above, and EXIF orientation. The suite now catches 15 of
+15, among them:
 
-The negative tests matter more than the count. They encode real false
+| deliberate fault | caught by |
+|---|---|
+| crop editor serves the project root, not just images | `test_refuses_anything_outside_img` |
+| crop editor accepts a write with no token | `test_rejects_a_post_without_the_token` |
+| installer skips SHA-256 verification | `test_refuses_a_bad_checksum` |
+| installer lets a `../` zip member escape | `test_archive_members_cannot_escape_the_tools_directory` |
+| unsharp `threshold` 3 → 0 | `test_threshold_is_not_zero` |
+| EXIF orientation ignored | `test_rotates_a_sideways_photo` |
+| output filenames collide | `test_same_stem_different_extensions_do_not_collide` |
+| re-running discards hand-made crops | `test_hand_edited_crops_survive_a_rerun` |
+
+The negative tests matter for the same reason: they encode real false
 positives — the blue-sky photo above, two distinct photos sharing a filename,
-an out-of-bounds hand-edited crop — and several were written *after* mutation
-testing showed the suite could not detect a broken upscaler. Replacing
-`process()` with a bare resize, or disabling the `max_aspect` guard, used to
-pass everything; both now fail.
+an out-of-bounds hand-edited crop.
 
 ## Privacy
 

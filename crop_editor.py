@@ -193,14 +193,37 @@ def make_handler(
         def log_message(self, *a):
             pass
 
-        def translate_path(self, path):
+        def send_head(self):
             # Images are addressed as /img/<name>; nothing else is served.
+            # An earlier version returned a path containing a NUL byte here
+            # to force a 404, which escaped as an uncaught ValueError --
+            # every browser's unprompted /favicon.ico printed a traceback.
+            if not self.path.startswith("/img/"):
+                self.send_error(404, "Not Found")
+                return None
+            return super().send_head()
+
+        def translate_path(self, path):
             prefix = "/img/"
-            if not path.startswith(prefix):
-                return str(root / "\0")  # unreachable name -> 404
-            return super().translate_path(path[len(prefix) - 1:])
+            if path.startswith(prefix):
+                path = path[len(prefix) - 1:]
+            return super().translate_path(path)
+
+        def check_host(self) -> bool:
+            """Reject requests not addressed to loopback.
+
+            Binding to 127.0.0.1 does not stop DNS rebinding: a remote page
+            can resolve its own name to loopback and reach this server.
+            """
+            host = self.headers.get("Host", "").rsplit(":", 1)[0].strip("[]")
+            if host in ("127.0.0.1", "localhost", "::1", ""):
+                return True
+            self.send_error(403, "unexpected Host header")
+            return False
 
         def do_GET(self):
+            if not self.check_host():
+                return
             if self.path in ("/", "/index.html"):
                 body = page.encode()
                 self.send_response(200)
@@ -212,6 +235,8 @@ def make_handler(
             super().do_GET()
 
         def do_POST(self):
+            if not self.check_host():
+                return
             if self.path != "/crops.json":
                 self.send_error(404)
                 return

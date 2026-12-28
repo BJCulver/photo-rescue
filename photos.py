@@ -26,10 +26,15 @@ def iter_images(directory: Path) -> list[Path]:
     Sorted by name length then name, so Pic9 precedes Pic10 without needing
     a full natural-sort. Subdirectories are skipped, which is what keeps
     ``originals/_excluded/`` out of the pipeline.
+
+    The suffix is part of the key so that ``a.jpg``, ``a.jpeg`` and ``a.png``
+    have a defined order rather than inheriting whatever ``iterdir`` returns.
+    Downstream output names are derived from this order, and they must not
+    change between machines.
     """
     return sorted(
         (p for p in directory.iterdir() if is_image(p)),
-        key=lambda p: (len(p.stem), p.stem),
+        key=lambda p: (len(p.stem), p.stem, p.suffix.lower()),
     )
 
 

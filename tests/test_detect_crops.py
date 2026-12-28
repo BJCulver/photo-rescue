@@ -137,6 +137,17 @@ class TestLeavesRealPhotosAlone:
         assert dc.detect_crop(p, relaxed)[0] is not None
 
 
+class TestDegenerateImages:
+    """background_level probes a 3x3 corner; smaller images used to crash."""
+
+    @pytest.mark.parametrize("size", [(1, 1), (2, 2), (3, 3), (1, 400), (400, 2)])
+    def test_does_not_raise(self, tmp_path, size):
+        p = tmp_path / f"{size[0]}x{size[1]}.jpg"
+        Image.new("RGB", size, (5, 5, 5)).save(p)
+        crop, _ = dc.detect_crop(p)
+        assert crop is None
+
+
 class TestDetectorConfig:
     def test_default_min_area_accepts_a_realistic_screenshot(self):
         # Behavioural version of "min_area < 0.45": a letterboxed photo

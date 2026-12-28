@@ -31,7 +31,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
       - run: ruff check .
-      - run: pytest
+      - run: pytest --cov --cov-report=term
       # extract_email.py must keep working without Pillow installed.
       - name: stdlib-only extractor
         run: python -c "import extract_email; assert extract_email.jpeg_dimensions(b'') is None"

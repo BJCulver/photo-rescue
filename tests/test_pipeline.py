@@ -9,6 +9,7 @@ and so the pipeline is exercised end to end at least once.
 from __future__ import annotations
 
 import json
+import pathlib
 import subprocess
 
 import pytest
@@ -224,14 +225,42 @@ class TestEndToEnd:
         assert not out_dir.exists()
 
 
-class TestModulesAreImportable:
-    """These two had zero coverage and broke the documented CLI style."""
+class TestCliContract:
+    """CLAUDE.md specifies main(argv=None) returning an exit code."""
 
-    @pytest.mark.parametrize("mod", [crop_editor, setup_realesrgan])
-    def test_main_accepts_argv_and_returns_an_exit_code(self, mod):
+    @pytest.mark.parametrize("mod", [
+        extract_email, detect_crops, upscale, crop_editor, setup_realesrgan,
+    ])
+    def test_main_accepts_argv(self, mod):
         import inspect
-        sig = inspect.signature(mod.main)
-        assert "argv" in sig.parameters, f"{mod.__name__}.main needs argv"
+        assert "argv" in inspect.signature(mod.main).parameters
 
-    def test_extractor_needs_no_pillow(self):
-        assert "PIL" not in str(extract_email.__dict__.get("Image", ""))
+    @pytest.mark.parametrize("mod", [extract_email, detect_crops, upscale])
+    def test_help_exits_zero(self, mod, capsys):
+        # Actually runs main, rather than only inspecting its signature.
+        with pytest.raises(SystemExit) as e:
+            mod.main(["--help"])
+        assert e.value.code == 0
+        assert "usage" in capsys.readouterr().out.lower()
+
+    def test_extractor_imports_nothing_from_pillow(self):
+        # It must run on macOS system Python before the venv exists.
+        # Parsing the source catches `import PIL` and `from PIL import X`
+        # alike; the old version only caught one spelling of one of them.
+        import ast
+        tree = ast.parse(pathlib.Path(extract_email.__file__).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert not any(a.name.split(".")[0] == "PIL" for a in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                assert (node.module or "").split(".")[0] != "PIL"
+
+    def test_extractor_runs_without_pillow(self, tmp_path, monkeypatch):
+        # Belt and braces: hide PIL entirely and re-import the module.
+        import importlib
+        import sys
+        monkeypatch.setitem(sys.modules, "PIL", None)
+        for name in [m for m in sys.modules if m.startswith("PIL")]:
+            monkeypatch.delitem(sys.modules, name, raising=False)
+        mod = importlib.reload(extract_email)
+        assert mod.jpeg_dimensions(b"") is None

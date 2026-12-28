@@ -160,7 +160,11 @@ def background_level(
 ) -> float | None:
     """Mean luminance of the background, or None if the corners disagree."""
     x0, y0, x1, y1 = rect
-    k = 3
+    # Sample at most a third of each axis, so images smaller than the probe
+    # do not index past the end of the pixel buffer. A 2x2 image used to
+    # raise IndexError here, and a 1xN one read the previous row via a
+    # negative index before crashing.
+    k = max(1, min(3, (x1 - x0 + 1) // 3, (y1 - y0 + 1) // 3))
     corners = []
     # rect is inclusive, so the far corner starts at x1 - k + 1. Using
     # x1 - k sampled a pixel short and never looked at the last row or
@@ -326,7 +330,8 @@ def build_html(results: Sequence[Result], src_dir: str) -> str:
         cards.append(
             f'<figure class="{"crop" if crop else "skip"}">'
             f'<div class="wrap" style="aspect-ratio:{w}/{h}">'
-            f'<img src="{src_dir}/{html.escape(name)}" alt="">{box}</div>'
+            f'<img src="{html.escape(src_dir, True)}/'
+            f'{html.escape(name, True)}" alt="">{box}</div>'
             f"<figcaption><b>{html.escape(name)}</b><br>"
             f"{html.escape(note)}</figcaption></figure>"
         )
@@ -357,8 +362,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-i", "--input", type=Path, default=Path("originals"))
     ap.add_argument("-j", "--json", type=Path, default=Path("crops.json"))
     ap.add_argument("--html", type=Path, default=Path("crops.html"))
-    ap.add_argument("--keep", action="store_true",
-                    help="keep existing crops instead of re-detecting them")
+    ap.add_argument("--redetect", action="store_true",
+                    help="re-detect every crop, discarding any you adjusted "
+                         "by hand (default: keep what crops.json already has)")
 
     # Every threshold is overridable, so tuning for a different phone or app
     # does not mean editing source.
@@ -399,13 +405,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     existing = json.loads(args.json.read_text()) if args.json.exists() else {}
 
     results: list[Result] = []
+    failures: list[str] = []
     for p in files:
-        with Image.open(p) as im:
-            dims = im.size
-        if args.keep and p.name in existing:
-            crop, note = existing[p.name], "kept from crops.json"
-        else:
-            crop, note = detect_crop(p, cfg)
+        # One unreadable file must not cost the user the review page.
+        try:
+            with Image.open(p) as im:
+                dims = im.size
+            if not args.redetect and p.name in existing:
+                crop, note = existing[p.name], "kept from crops.json"
+            else:
+                crop, note = detect_crop(p, cfg)
+        except Exception as err:  # noqa: BLE001
+            failures.append(f"{p.name}: {type(err).__name__}: {err}")
+            print(f"     {p.name:<14} SKIPPED -- {type(err).__name__}: {err}")
+            continue
         results.append((p.name, dims, crop, note))
         print(f"{'CROP' if crop else '    '} {p.name:<14} {note}")
 
@@ -421,8 +434,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     n = sum(1 for r in results if r[2])
     print(f"\n{n} crops proposed, {len(results) - n} left alone")
     print(f"wrote {args.json} and {args.html}")
+    if failures:
+        print(f"\n{len(failures)} file(s) could not be read:")
+        for f in failures:
+            print("  " + f)
     print("\nAdjust them by hand:  ./.venv/bin/python crop_editor.py")
-    return 0
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":

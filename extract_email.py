@@ -25,8 +25,9 @@ import photos
 
 #: (width, height) in pixels.
 Size = tuple[int, int]
-#: One manifest row: filename, dimensions if readable, and why it was set aside.
-Row = tuple[str, "Size | None", "str | None"]
+#: One manifest row: final filename, dimensions if readable, whether it was
+#: set aside, and any note (rename, duplicate, or the exclusion reason).
+Row = tuple[str, "Size | None", bool, "str | None"]
 
 # A short edge below this is an icon or avatar, not a photo worth upscaling.
 MIN_SHORT_EDGE = 150
@@ -112,23 +113,25 @@ def extract(eml_path: Path, out_dir: Path) -> list[Row]:
     for name, data, dims in collect_images(eml_path):
         digest = hashlib.sha256(data).hexdigest()
         if digest in seen:
-            rows.append((name, dims, f"duplicate of {seen[digest]}"))
+            rows.append((name, dims, False, f"duplicate of {seen[digest]}"))
             continue
         seen[digest] = name
 
         reason = is_excluded(name, dims)
         if digest in on_disk:
-            rows.append((on_disk[digest].name, dims, reason))
+            dest = on_disk[digest]
+            rows.append((dest.name, dims, dest.parent == excl_dir, reason))
             continue
 
         # Distinct images may share a filename; never let one clobber another.
         dest = photos.unique_path(excl_dir if reason else kept_dir, name)
         dest.write_bytes(data)
         on_disk[digest] = dest
+        note = reason
         if dest.name != name:
-            reason = f"{reason}; " if reason else ""
-            reason += f"renamed from {name} (filename already taken)"
-        rows.append((dest.name, dims, reason))
+            note = f"{note}; " if note else ""
+            note += f"renamed from {name} (filename already taken)"
+        rows.append((dest.name, dims, bool(reason), note))
     return rows
 
 
@@ -140,8 +143,12 @@ def print_manifest(
     print(f"{'file':<16} {'size':>10} {'MP':>6} {'x to 1080p':>11}  note")
     print("-" * 68)
 
+    # Count on where the file actually landed. Counting on "has a note"
+    # reported renamed and duplicate photos as discarded -- three distinct
+    # photos sharing a filename were announced as "1 kept, 3 set aside"
+    # while all three sat in originals/ and _excluded/ was empty.
     kept = excluded = 0
-    for name, dims, note in sorted(
+    for name, dims, was_excluded, note in sorted(
         rows, key=lambda r: (r[1][0] * r[1][1]) if r[1] else 0
     ):
         if dims:
@@ -150,8 +157,10 @@ def print_manifest(
         else:
             size = mp = scale = "?"
         print(f"{name:<16} {size:>10} {mp:>6} {scale:>11}  {note or ''}")
-        kept += not note
-        excluded += bool(note)
+        if was_excluded:
+            excluded += 1
+        else:
+            kept += 1
 
     print("-" * 68)
     print(f"{kept} photos -> {kept_dir}/")

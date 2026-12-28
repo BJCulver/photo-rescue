@@ -23,12 +23,20 @@ py-modules = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.6"]
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.6"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-q"
+
+# Scope coverage to source. Including tests/ inflates the figure, since
+# test modules are 100% covered by construction.
+[tool.coverage.run]
+source = [
+    "extract_email", "detect_crops", "crop_editor",
+    "upscale", "review", "photos", "setup_realesrgan",
+]
 
 [tool.ruff]
 line-length = 88
